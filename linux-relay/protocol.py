@@ -17,11 +17,22 @@ class ProtocolError(Exception):
     pass
 
 
-def read_exact(sock, count):
+class HandshakePending(ProtocolError):
+    pass
+
+
+def read_exact(sock, count, *, waiting_for_magic=False):
     result = bytearray()
     while len(result) < count:
-        part = sock.recv(count - len(result))
+        try:
+            part = sock.recv(count - len(result))
+        except (TimeoutError, ConnectionResetError) as exc:
+            if waiting_for_magic and not result:
+                raise HandshakePending("Android setup handshake not ready") from exc
+            raise
         if not part:
+            if waiting_for_magic and not result:
+                raise HandshakePending("Android setup handshake not ready")
             raise ProtocolError("Android closed the setup socket")
         result.extend(part)
     return bytes(result)
@@ -30,7 +41,7 @@ def read_exact(sock, count):
 class AndroidPipe:
     def __init__(self, sock):
         self.sock = sock
-        if read_exact(sock, 4) != MAGIC:
+        if read_exact(sock, 4, waiting_for_magic=True) != MAGIC:
             raise ProtocolError("invalid Android handshake")
 
     @classmethod
@@ -43,8 +54,14 @@ class AndroidPipe:
                 time.sleep(min(0.4, max(0, until - time.monotonic())))
                 continue
             try:
-                sock.settimeout(min(180, max(1, until - time.monotonic())))
-                return cls(sock)
+                sock.settimeout(min(3, max(0.001, until - time.monotonic())))
+                pipe = cls(sock)
+                sock.settimeout(180)
+                return pipe
+            except HandshakePending:
+                # adb accepts TCP even when the Android-side local socket is absent.
+                sock.close()
+                time.sleep(min(0.4, max(0, until - time.monotonic())))
             except (OSError, ProtocolError):
                 sock.close()
                 raise

@@ -79,6 +79,30 @@ class ProtocolTest(unittest.TestCase):
         for data, limit in ((b'', 20), (b'x' * 8193,20), (b'x',19), (b'x',161)):
             with self.assertRaises(ProtocolError):self.pipe.send_ble(data,limit)
 
+    def test_wait_through_forward_before_android_listens(self):
+        early, early_peer = socket.socketpair()
+        ready, ready_peer = socket.socketpair()
+        with early, early_peer, ready, ready_peer:
+            early_peer.close()
+            ready_peer.sendall(MAGIC)
+            with patch('protocol.socket.create_connection', side_effect=[early, ready]) as connect, patch('protocol.time.sleep'):
+                pipe = AndroidPipe.connect(12345, deadline=1)
+            self.assertIs(pipe.sock, ready)
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(early.fileno(), -1)
+            self.assertEqual(ready.gettimeout(), 180)
+
+    def test_partial_handshake_is_not_retried(self):
+        host, peer = socket.socketpair()
+        with host, peer:
+            peer.sendall(MAGIC[:2])
+            peer.close()
+            with patch('protocol.socket.create_connection', return_value=host) as connect:
+                with self.assertRaisesRegex(ProtocolError, 'closed the setup socket'):
+                    AndroidPipe.connect(12345, deadline=1)
+            connect.assert_called_once()
+            self.assertEqual(host.fileno(), -1)
+
     def test_bad_handshake(self):
         other, peer = socket.socketpair()
         try:
