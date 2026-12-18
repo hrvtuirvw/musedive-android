@@ -25,7 +25,10 @@ def main(argv=None):
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"), help="exact serial from adb devices -l (including wireless host:port)")
     parser.add_argument("--adapter", default="hci0", help="BlueZ adapter (default hci0)")
     parser.add_argument("--probe", action="store_true", help="Android device-info probe; no Bluetooth")
+    parser.add_argument("--trace-stages", action="store_true", help="report BLE relay stages and frame metadata only")
     args = parser.parse_args(argv)
+    if args.probe and args.trace_stages:
+        parser.error("--trace-stages is for BLE pairing, not --probe")
     if not args.serial or not SERIAL.fullmatch(args.serial):
         parser.error("set --serial or ANDROID_SERIAL to an exact adb device serial")
     if not re.fullmatch(r"hci[0-9]+", args.adapter):
@@ -46,7 +49,7 @@ def main(argv=None):
             print("Relay discovery passed (Bluetooth unused).")
         else:
             from bluez import Relay
-            if not Relay(pipe, args.adapter).run():
+            if not Relay(pipe, args.adapter, trace_stages=args.trace_stages).run():
                 raise ProtocolError("pairing did not complete")
             print("Check MuseDive on Android for the saved pairing.")
         return 0

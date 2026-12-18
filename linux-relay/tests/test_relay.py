@@ -2,6 +2,8 @@
 # Copyright 2026 hrvtuirvw
 # SPDX-License-Identifier: Apache-2.0
 import json
+import io
+from contextlib import redirect_stdout
 import os
 import socket
 import struct
@@ -123,6 +125,7 @@ class BluezPolicyTest(unittest.TestCase):
         class Fake:
             owner = None
             pipe = None
+            def trace_packet(self, stage, packet): pass
             def claim(self, device):
                 if self.owner and self.owner != str(device):bluez.denied()
                 self.owner = str(device)
@@ -139,10 +142,34 @@ class BluezPolicyTest(unittest.TestCase):
         with self.assertRaises(Exception):tx.ReadValue({'device':'/org/bluez/hci0/dev_B'})
 
     def test_notify_requires_known_owner(self):
-        r=type('Relay',(),{'owner':None})()
+        r=type('Relay',(),{'owner':None, 'trace':lambda self, stage: None})()
         tx=bluez.Characteristic.__new__(bluez.Characteristic)
         tx.relay=r;tx.is_tx=True
         with self.assertRaises(Exception):tx.StartNotify()
+
+    def test_trace_keeps_dbus_notify_method_and_logs_only_metadata(self):
+        r = bluez.Relay.__new__(bluez.Relay)
+        r.owner = '/org/bluez/hci0/dev_PRIVATE'
+        r._trace_start = bluez.time.monotonic()
+        r._trace_left = 3
+        r.drain = lambda: None
+        tx = bluez.Characteristic.__new__(bluez.Characteristic)
+        tx.relay = r
+        tx.is_tx = True
+        tx.PropertiesChanged = lambda *args: None
+        dispatch, _ = bluez.dbus.service._method_lookup(tx, 'StartNotify', bluez.GATT_CHAR)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dispatch(tx)
+            r.trace_packet('rx_forwarded', bytes((254, 0, 3)) + b'PRIVATE_PAYLOAD')
+            r.trace_packet('android_response', b'PRIVATE_PAYLOAD')
+            r.trace('over_budget')
+        self.assertTrue(tx.notifying)
+        self.assertIn('tx_subscribed', out.getvalue())
+        self.assertIn('chunk_index=0 chunk_total=3', out.getvalue())
+        self.assertIn('android_response bytes=', out.getvalue())
+        self.assertNotIn('PRIVATE', out.getvalue())
+        self.assertNotIn('over_budget', out.getvalue())
 
     def test_queue_drains_only_when_owned_and_subscribed(self):
         r=bluez.Relay.__new__(bluez.Relay)

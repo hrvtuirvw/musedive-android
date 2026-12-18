@@ -19,6 +19,12 @@ adb -s emulator-5556 shell am instrument -w -e class gg.neighbor.musedive.MacRel
 
 While that waits, run `./linux-relay/start.py --serial emulator-5556 --probe`. Probe sends the zero-length ready frame and `get_device_info` with limit 20, checks ordered chunks and the token-free `device_info` JSON. It does not import/use BlueZ or advertise; it does not store or print the response. `--probe` requires an actually online ADB device and compatible test APK.
 
+## Pairing diagnostics / ペアリングの診断
+
+Add `--trace-stages` to the normal BLE relay command to report elapsed time, stage names, packet sizes and chunk indices/counts, without packet bodies or Bluetooth device identifiers. `tx_value_emitted` means the relay emitted a value update to BlueZ, not that Muse received it. Tracing is off by default and is separate from `--probe`.
+
+通常のBLE中継に `--trace-stages` を付けると、処理段階・経過時間・パケットの長さ・分割番号だけを表示する。本文やBluetooth端末識別子は表示しない。`tx_value_emitted` はBlueZへの値更新で、Museでの受信までは確認していない。
+
 ## BlueZ limitation / BlueZ の制約
 
 CoreBluetooth supplies the subscriber identity and `maximumUpdateValueLength`; the BlueZ D-Bus **GATT server** `StartNotify()`/`StopNotify()` callback does not supply a device path or per-central MTU. This implementation uses the first new BlueZ Device1 connection (or first RX write) as owner, stops advertising after that, rejects other device writes/reads, and **fails pairing** if a second device connects while it runs; it never disconnects unrelated Bluetooth peripherals. It sends Android a conservative 20-byte notification limit, not a fabricated negotiated MTU. A racing pre-owner subscription cannot be attributed to a device via this API and is denied. Therefore per-central subscription rejection and full Mac relay equivalence are **not verified**: do not claim a successful pairing until a real-phone assisted test proves this BlueZ behavior. One adapter already connected to unrelated Bluetooth devices may produce additional Device1 events and abort setup; prefer an otherwise idle controller. No BLE advertising, real central, or real pairing is proven by the emulator probe alone.

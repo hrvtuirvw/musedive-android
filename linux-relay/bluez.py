@@ -4,6 +4,7 @@
 """BlueZ D-Bus GATT server. Only packet transport; never handles SDK credentials."""
 import collections
 import threading
+import time
 
 import dbus
 import dbus.mainloop.glib
@@ -95,13 +96,16 @@ class Characteristic(PropertiesObject):
         # BlueZ's D-Bus GATT server does not surface CoreBluetooth's per-central
         # maximumUpdateValueLength. An ATT default payload of 20 is safe.
         self.relay.pipe.send_ble(data, 20)
+        self.relay.trace_packet("rx_forwarded", data)
 
     @dbus.service.method(GATT_CHAR, in_signature="", out_signature="")
     def StartNotify(self):
         if not self.is_tx or not self.relay.owner:
+            self.relay.trace("tx_subscribe_denied")
             denied("no claimed central")
         self.notifying = True
         self.PropertiesChanged(GATT_CHAR, {"Notifying": dbus.Boolean(True)}, [])
+        self.relay.trace("tx_subscribed")
         self.relay.drain()
 
     @dbus.service.method(GATT_CHAR, in_signature="", out_signature="")
@@ -110,6 +114,7 @@ class Characteristic(PropertiesObject):
             denied()
         self.notifying = False
         self.PropertiesChanged(GATT_CHAR, {"Notifying": dbus.Boolean(False)}, [])
+        self.relay.trace("tx_unsubscribed")
         if self.relay.result is None and self.relay.owner:
             self.relay.finish(False, "Muse unsubscribed before pairing completed")
 
@@ -149,7 +154,9 @@ class GattApplication(dbus.service.Object):
 
 
 class Relay:
-    def __init__(self, pipe, adapter="hci0"):
+    def __init__(self, pipe, adapter="hci0", *, trace_stages=False):
+        self._trace_left = 256 if trace_stages else 0
+        self._trace_start = time.monotonic()
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         self.bus = dbus.SystemBus()
         self.path = "/org/bluez/" + adapter
@@ -178,6 +185,24 @@ class Relay:
     def is_owner(self, device):
         return self.owner is not None and str(device) == self.owner
 
+    def trace(self, stage, **counts):
+        if not getattr(self, "_trace_left", 0):
+            return
+        self._trace_left -= 1
+        fields = "".join(f" {key}={value}" for key, value in counts.items())
+        try:
+            print(f"[relay +{time.monotonic() - self._trace_start:.3f}s] {stage}{fields}", flush=True)
+        except OSError:
+            self._trace_left = 0  # Trace output must not interrupt pairing.
+
+    def trace_packet(self, stage, packet):
+        if not getattr(self, "_trace_left", 0):
+            return
+        if len(packet) >= 3 and packet[0] == 254:
+            self.trace(stage, bytes=len(packet), chunk_index=packet[1], chunk_total=packet[2])
+        else:
+            self.trace(stage, bytes=len(packet))
+
     def claim(self, device):
         device = str(device)
         if not device.startswith(self.path + "/dev_"):
@@ -186,6 +211,7 @@ class Relay:
             denied("another central owns this session")
         if self.owner is None:
             self.owner = device
+            self.trace("ble_connected_or_claimed")
             self.stop_advertising()
 
     def _added(self, path, interfaces):
@@ -198,6 +224,7 @@ class Relay:
         if bool(changed["Connected"]):
             self._connected(path)
         elif self.is_owner(path):
+            self.trace("ble_disconnected")
             self.finish(self.result == 0, "Muse disconnected before completion" if self.result is None else None)
 
     def _connected(self, path):
@@ -221,6 +248,7 @@ class Relay:
     def _ready(self):
         self.registered_adv = True
         self.pipe.send_ready()
+        self.trace("advertising_ready")
         print("Advertising MG-mac. Open Muse on Android; keep ADB connected.", flush=True)
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -235,13 +263,19 @@ class Relay:
                 if size in (0, 65535):
                     return
         except (OSError, ProtocolError) as exc:
-            GLib.idle_add(self.finish, False, "Android setup socket closed: " + type(exc).__name__)
+            if isinstance(exc, ProtocolError):
+                reason = str(exc)
+            else:
+                reason = "Android setup socket closed: " + type(exc).__name__
+            GLib.idle_add(self.finish, False, reason)
 
     def receive(self, size, data):
         if size in (0, 65535):
             self.result = size
+            self.trace("android_saved" if size == 0 else "android_rejected")
             GLib.timeout_add_seconds(2, self.finish, size == 0, None if size == 0 else "Android rejected pairing")
         else:
+            self.trace_packet("android_response", data)
             if len(self.queue) >= MAX_QUEUE:
                 self.finish(False, "notification queue full")
                 return False
@@ -252,7 +286,9 @@ class Relay:
     def drain(self):
         if self.owner and self.app.tx.notifying:
             while self.queue:
-                self.app.tx.publish(self.queue.popleft())
+                packet = self.queue.popleft()
+                self.app.tx.publish(packet)
+                self.trace_packet("tx_value_emitted", packet)
                 self.pending.release()
 
     def finish(self, success, error=None):
