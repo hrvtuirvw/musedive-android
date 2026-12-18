@@ -150,10 +150,13 @@ class LauncherTest(unittest.TestCase):
         def fake_adb(serial,*args):
             calls.append((serial,*args))
             return {'get-state':'device', 'forward':'45678'}[args[0]] if args[:2] != ('forward','--remove') else ''
-        with patch.object(start,'adb',fake_adb),patch.object(start.AndroidPipe,'connect',return_value=FakePipe()):
-            self.assertEqual(start.main(['--serial','emulator-5556','--probe']),0)
-        self.assertEqual(calls[-1],('emulator-5556','forward','--remove','tcp:45678'))
-        self.assertIn('close',calls)
+        for serial in ('emulator-5556', '192.0.2.1:41327', 'adb-example._adb-tls-connect._tcp'):
+            with self.subTest(serial=serial):
+                calls.clear()
+                with patch.object(start,'adb',fake_adb),patch.object(start.AndroidPipe,'connect',return_value=FakePipe()):
+                    self.assertEqual(start.main(['--serial',serial,'--probe']),0)
+                self.assertEqual(calls[-1],(serial,'forward','--remove','tcp:45678'))
+                self.assertIn('close',calls)
 
     def test_reject_bad_serial_before_adb(self):
         with patch.object(start,'adb',side_effect=AssertionError('adb called')):

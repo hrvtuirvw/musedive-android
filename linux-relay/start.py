@@ -12,7 +12,7 @@ import sys
 from protocol import AndroidPipe, ProtocolError
 
 SOCKET = "localabstract:gg.neighbor.musedive.setup.v1"
-SERIAL = re.compile(r"[A-Za-z0-9._-]+\Z")
+SERIAL = re.compile(r"[A-Za-z0-9._-]+(?::[0-9]{1,5})?\Z")
 
 
 def adb(serial, *args):
@@ -22,7 +22,7 @@ def adb(serial, *args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="MuseDive temporary Linux pairing relay")
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"), help="exact USB/AVD ADB serial")
+    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"), help="exact serial from adb devices -l (including wireless host:port)")
     parser.add_argument("--adapter", default="hci0", help="BlueZ adapter (default hci0)")
     parser.add_argument("--probe", action="store_true", help="Android device-info probe; no Bluetooth")
     args = parser.parse_args(argv)

@@ -221,7 +221,7 @@ class Relay:
     def _ready(self):
         self.registered_adv = True
         self.pipe.send_ready()
-        print("Advertising MG-mac. Open Muse on Android; keep USB connected.", flush=True)
+        print("Advertising MG-mac. Open Muse on Android; keep ADB connected.", flush=True)
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self):
